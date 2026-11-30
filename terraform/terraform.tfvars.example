@@ -1,0 +1,9 @@
+aws_region     = "ap-southeast-1"
+aws_account_id = "000000000000"
+operator_cidr  = "203.0.113.10/32"
+
+# Change these only if your lab has different sizing or version requirements.
+# kubernetes_version    = "1.36"
+# jenkins_instance_type = "t3.medium"
+# node_instance_type    = "t3.medium"
+# node_count            = 2

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+if ! snap list amazon-ssm-agent >/dev/null 2>&1; then
+  snap install amazon-ssm-agent --classic
+fi
+snap start --enable amazon-ssm-agent
+
+apt-get update
+apt-get install -y ca-certificates curl docker.io fontconfig git openjdk-21-jre unzip
+
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key \
+  -o /etc/apt/keyrings/jenkins-keyring.asc
+chmod 0644 /etc/apt/keyrings/jenkins-keyring.asc
+printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/' \
+  > /etc/apt/sources.list.d/jenkins.list
+
+apt-get update
+apt-get install -y jenkins
+
+bootstrap_dir=$(mktemp -d)
+cd "$bootstrap_dir"
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o awscliv2.zip
+unzip -q awscliv2.zip
+./aws/install
+
+kubectl_release=$(curl -fsSL https://dl.k8s.io/release/stable-${kubernetes_version}.txt)
+kubectl_url="https://dl.k8s.io/release/$kubectl_release/bin/linux/amd64/kubectl"
+curl -fsSL "$kubectl_url" -o kubectl
+curl -fsSL "$kubectl_url.sha256" -o kubectl.sha256
+printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
+install -m 0755 kubectl /usr/local/bin/kubectl
+
+usermod -aG docker jenkins
+systemctl enable --now docker jenkins
+systemctl restart jenkins
