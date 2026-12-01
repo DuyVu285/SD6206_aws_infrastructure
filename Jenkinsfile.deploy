@@ -1,0 +1,35 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+
+    parameters {
+        string(name: 'AWS_REGION', defaultValue: 'ap-southeast-1', description: 'Region used by the AWS Terraform configuration.')
+        string(name: 'PROJECT_NAME', defaultValue: 'sd6206-msa', description: 'Terraform project_name used as the ECR repository prefix.')
+        string(name: 'EKS_CLUSTER_NAME', defaultValue: 'sd6206-msa-eks', description: 'Cluster name from the Terraform output.')
+    }
+
+    environment {
+        AWS_REGION = "${params.AWS_REGION}"
+        PROJECT_NAME = "${params.PROJECT_NAME}"
+        EKS_CLUSTER_NAME = "${params.EKS_CLUSTER_NAME}"
+    }
+
+    stages {
+        stage('Checkout deployment manifests') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Deploy and verify EKS') {
+            steps {
+                sh 'bash scripts/deploy-eks.sh'
+            }
+        }
+    }
+}

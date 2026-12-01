@@ -71,10 +71,42 @@ aws ssm start-session --region "$AWS_REGION" --target "$JENKINS_INSTANCE" \
 
 Open `http://localhost:8080`. For the initial Jenkins password and startup logs, open an interactive session with `aws ssm start-session --region "$AWS_REGION" --target "$JENKINS_INSTANCE"`. On the instance, check `sudo cloud-init status --wait` and `sudo systemctl status jenkins docker`, then retrieve the initial password from `/var/lib/jenkins/secrets/initialAdminPassword` in your private session.
 
+## Run the Jenkins pipelines
+
+Use the Jenkins EC2 host or a trusted Linux agent with Docker, AWS CLI, kubectl, curl, and Python 3. Set up Jenkins credentials with read access to the two private GitHub repositories. AWS access on the EC2 host comes from its instance role.
+
+1. Create a Jenkins **Pipeline** job for `DuyVu285/SD6206_msa`. Use **Pipeline script from SCM**, select Git and your app repository credential, select branch `*/master`, and set script path to `Jenkinsfile`. Adjust the parameter defaults in the pipeline files if the Terraform region, project, or cluster name differs from the lab defaults.
+2. Run CI once from Jenkins. The frontend image build runs the React test and builds static assets. The backend build checks JavaScript syntax. Verify that the console shows both ECR image references with the same Git commit SHA.
+3. Prepare the EKS namespace, storage class, and MongoDB Secret as the cluster operator. Run this from the AWS repo root after setting your EKS context. Create the Secret once per namespace and reuse it until the database credentials are rotated.
+
+   ```bash
+   kubectl create namespace msa-jenkins --dry-run=client -o yaml | kubectl apply -f -
+   kubectl apply -f deploy/eks/storage-class.yaml
+
+   mongo_password=$(openssl rand -hex 24)
+   printf 'MONGO_INITDB_ROOT_USERNAME=todo\nMONGO_INITDB_ROOT_PASSWORD=%s\nMONGODB_URI=mongodb://todo:%s@mongo:27017/TodoApp?authSource=admin\n' \
+     "$mongo_password" "$mongo_password" \
+     | kubectl -n msa-jenkins create secret generic todo-mongo --from-env-file=/dev/stdin
+   unset mongo_password
+   ```
+
+4. In [`deploy/eks/jenkins/kustomization.yaml`](deploy/eks/jenkins/kustomization.yaml), replace each `newName` with the corresponding ECR repository URL and each `newTag` with the Git SHA printed by CI. Commit and push that change to the AWS repo.
+5. Create a second Jenkins **Pipeline** job for `DuyVu285/SD6206_aws_infrastructure`. Use **Pipeline script from SCM**, Git, the AWS repo credential, branch `*/main`, and script path `Jenkinsfile.deploy`. Run it once. The deploy job checks both ECR tags, applies the manifests, waits for the three workloads, and checks the frontend and API through an internal port-forward.
+6. Set up GitHub push triggers once you have an approved HTTPS delivery path to Jenkins. Enable **GitHub hook trigger for GITScm polling** for each job. In the deploy job's Git configuration, add **Polling ignores commits in certain paths** and include these patterns. This limits the direct Jenkins job to its manifest path and shared files. [Jenkins GitHub plugin](https://plugins.jenkins.io/github/) · [Jenkins Git plugin](https://plugins.jenkins.io/git/)
+
+   ```text
+   deploy/base/.*
+   deploy/eks/jenkins/.*
+   Jenkinsfile\.deploy
+   scripts/deploy-eks\.sh
+   ```
+
+   Session Manager on port 8080 gives you private access to the Jenkins UI. Until webhook delivery is configured, trigger builds manually to verify the pipelines.
+
+To show the todo app in a browser, run `kubectl -n msa-jenkins port-forward service/frontend 8081:8080` and open `http://localhost:8081`. Create a todo and reload the page. The frontend Service is internal by default.
+
 ## Next AWS milestones
 
-1. Connect Jenkins to the private GitHub repos and build both images with commit-based tags. For the assignment’s GitHub webhook demo, arrange an approved HTTPS delivery path to Jenkins. Session Manager port forwarding gives the operator a local UI connection.
-2. Add EKS manifests with ECR image references, CSI-backed MongoDB storage, and the app routing. Configure and verify the Jenkins deployment.
-3. Reuse Jenkins CI and configure Argo CD to sync a separate manifest path and namespace. Install Prometheus and Grafana and capture the deployment and monitoring evidence.
+Reuse Jenkins CI and configure Argo CD to sync a separate manifest path and namespace. The [monitoring guide](monitoring/README.md) shows the working Docker setup and the commands to install Prometheus and Grafana on EKS and capture evidence.
 
 After assessment, plan cleanup using the state from this run. Clean up Kubernetes workloads that created load balancers or persistent volumes and remove any lab images you no longer need before deleting the infrastructure.

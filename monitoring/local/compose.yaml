@@ -1,0 +1,64 @@
+name: sd6206-monitoring
+
+services:
+  frontend:
+    build:
+      context: ${APP_SOURCE_DIR:-../../../kubernetes/src}/frontend
+      dockerfile: Dockerfile.release
+    depends_on: [backend]
+    ports:
+      - "127.0.0.1:3003:8080"
+    networks: [app]
+
+  backend:
+    build:
+      context: ${APP_SOURCE_DIR:-../../../kubernetes/src}/backend
+      dockerfile: Dockerfile.release
+    depends_on: [mongo]
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/TodoApp
+    networks: [app]
+
+  mongo:
+    image: mongo:7.0
+    volumes:
+      - mongo-data:/data/db
+    networks: [app]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [app, observability]
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    depends_on: [prometheus]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3002:3000"
+    networks: [observability]
+
+networks:
+  app:
+  observability:
+
+volumes:
+  mongo-data:
+  prometheus-data:
+  grafana-data:
