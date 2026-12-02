@@ -1,0 +1,23 @@
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: todo-gitops
+  namespace: argocd
+spec:
+  writeBackConfig:
+    method: git:secret:todo-image-updater-git
+    gitConfig:
+      branch: main
+      writeBackTarget: kustomization
+  applicationRefs:
+    - namePattern: todo-gitops
+      images:
+        - alias: frontend
+          imageName: ecr.example.invalid/sd6206-msa/frontend
+          commonUpdateSettings:
+            updateStrategy: newest-build
+            allowTags: "regexp:^[0-9a-f]{40}$"
+            pullSecret: ext:/app/ecr/ecr-login.sh
+          manifestTargets:
+            kustomize:
+              name: todo-frontend

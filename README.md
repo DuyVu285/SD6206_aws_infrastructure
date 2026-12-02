@@ -105,8 +105,126 @@ Use the Jenkins EC2 host or a trusted Linux agent with Docker, AWS CLI, kubectl,
 
 To show the todo app in a browser, run `kubectl -n msa-jenkins port-forward service/frontend 8081:8080` and open `http://localhost:8081`. Create a todo and reload the page. The frontend Service is internal by default.
 
+## Deploy through Argo CD
+
+The GitOps deployment reuses the images produced by the app's Jenkins CI job, but Argo CD—not Jenkins—reconciles the second workload in `msa-gitops`. The Application follows `main` at `deploy/eks/gitops`, automatically syncs changes, prunes resources removed from Git, and repairs live drift. Its AppProject limits the source repository, destination namespace, and resource kinds Argo CD may manage. These commands use the pinned Argo CD `v3.6.3` non-HA install for the lab.
+
+1. Install Argo CD into the same EKS cluster and wait for its workloads.
+
+   ```bash
+   kubectl config current-context
+   kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
+   kubectl apply -n argocd --server-side --force-conflicts \
+     -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.3/manifests/install.yaml
+   kubectl -n argocd wait --for=condition=Available deployment --all --timeout=10m
+   kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=10m
+   kubectl -n argocd get pods
+   ```
+
+2. Give Argo CD read-only access to the private AWS repository. Use a fine-grained GitHub token with **Contents: Read-only** for this repository. The command sends the credential through standard input; it does not write it to a file or Git.
+
+   ```bash
+   read -rsp 'GitHub read-only token: ' github_token && printf '\n'
+   printf 'type=git\nurl=https://github.com/DuyVu285/SD6206_aws_infrastructure.git\nusername=DuyVu285\npassword=%s\n' \
+     "$github_token" \
+     | kubectl -n argocd create secret generic aws-infrastructure-repo \
+         --from-env-file=/dev/stdin
+   kubectl -n argocd label secret aws-infrastructure-repo \
+     argocd.argoproj.io/secret-type=repository
+   unset github_token
+   ```
+
+3. Prepare the destination namespace, shared EBS StorageClass, and a separate MongoDB Secret. The Secret stays outside Git. Argo CD can create the namespace, but creating it first lets the Secret exist before the first application sync.
+
+   ```bash
+   kubectl create namespace msa-gitops --dry-run=client -o yaml | kubectl apply -f -
+   kubectl apply -f deploy/eks/storage-class.yaml
+
+   mongo_password=$(openssl rand -hex 24)
+   printf 'MONGO_INITDB_ROOT_USERNAME=todo\nMONGO_INITDB_ROOT_PASSWORD=%s\nMONGODB_URI=mongodb://todo:%s@mongo:27017/TodoApp?authSource=admin\n' \
+     "$mongo_password" "$mongo_password" \
+     | kubectl -n msa-gitops create secret generic todo-mongo --from-env-file=/dev/stdin
+   unset mongo_password
+   ```
+
+4. Run Jenkins CI with the updated [publishing script](https://github.com/DuyVu285/SD6206_msa/blob/master/ci/publish-ecr.sh) to publish the backend before the frontend. In [`deploy/eks/gitops/kustomization.yaml`](deploy/eks/gitops/kustomization.yaml), replace each `newName` with its ECR repository URL and set the frontend `newTag` to the full Git SHA printed by that build. The overlay copies this tag to the backend. Commit the GitOps setup files and the initial release to `main` after reviewing the rendered image references. The Jenkins deploy pipeline's path filter excludes the GitOps overlay.
+
+   ```bash
+   kubectl kustomize deploy/eks/gitops | grep 'image:'
+   ```
+
+5. Create the Application after that release commit is visible in Git. Argo CD deploys to its in-cluster Kubernetes API and will then follow later commits automatically.
+
+   ```bash
+   kubectl apply -f deploy/argocd/todo-gitops-application.yaml
+   kubectl -n argocd get application todo-gitops -w
+   ```
+
+   Wait until the Application reports **Synced** and **Healthy**, then verify the Git revision, workloads, bound volume, and deployed image tags.
+
+   ```bash
+   kubectl -n argocd get application todo-gitops \
+     -o custom-columns=SYNC:.status.sync.status,HEALTH:.status.health.status,REVISION:.status.sync.revision
+   kubectl -n msa-gitops get deployments,statefulsets,pods,services,pvc
+   kubectl -n msa-gitops get deployments frontend backend \
+     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].image}{"\n"}{end}'
+   ```
+
+6. Keep the Argo CD API private for the demo. Forward the UI and the todo frontend in separate terminals.
+
+   ```bash
+   kubectl -n argocd port-forward service/argocd-server 8082:443
+   kubectl -n msa-gitops port-forward service/frontend 8083:8080
+   ```
+
+   Open `https://localhost:8082` and sign in as `admin`; retrieve the one-time password with `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; printf '\n'`. Open `http://localhost:8083`, create a todo, and reload it. The monitoring configuration already discovers the backend in `msa-gitops`.
+
+## Automate GitOps releases from ECR
+
+Install [Argo CD Image Updater v1.3.3](https://github.com/argoproj-labs/argocd-image-updater/releases/tag/v1.3.3) after the initial GitOps application is healthy and the updated Terraform configuration has been applied. Terraform associates the controller's service account with an EKS Pod Identity role that reads the frontend repository and obtains ECR authorization tokens. The controller uses this identity to refresh its ECR login.
+
+1. From the AWS repo root, set the controller region from Terraform, then install the pinned manifest with its ECR credential helper.
+
+   ```bash
+   aws_region=$(terraform -chdir=terraform output -raw aws_region)
+   kubectl -n argocd create configmap todo-image-updater-settings \
+     --from-literal=region="$aws_region" --dry-run=client -o yaml | kubectl apply -f -
+   kubectl apply --server-side -k deploy/argocd/image-updater
+   kubectl -n argocd rollout status deployment/argocd-image-updater-controller --timeout=5m
+   ```
+
+2. Give the updater a separate fine-grained GitHub token with **Contents: Read and write** scoped to the AWS ops repository. This lab uses direct Git write-back to `main`, so the Git identity needs permission to push there. Argo CD's repository credential can stay read-only.
+
+   ```bash
+   read -rsp 'GitHub write-back token: ' github_write_token && printf '\n'
+   printf 'username=DuyVu285\npassword=%s\ninsecure=false\n' "$github_write_token" \
+     | kubectl -n argocd create secret generic todo-image-updater-git --from-env-file=/dev/stdin
+   unset github_write_token
+   ```
+
+3. Set `imageName` in [`todo-image-updater.yaml`](deploy/argocd/todo-image-updater.yaml) to the frontend ECR repository URL from Terraform, then apply the ImageUpdater resource.
+
+   ```bash
+   kubectl apply -f deploy/argocd/todo-image-updater.yaml
+   kubectl -n argocd get imageupdater todo-gitops -o yaml
+   ```
+
+4. Push an app change and let Jenkins build a new release. Jenkins publishes the immutable backend SHA first. Once the matching frontend tag arrives, Image Updater selects the newest build and commits the frontend tag into the GitOps overlay. The Kustomize replacement gives the backend the same tag during rendering. Argo CD syncs the resulting ops commit. This works without a public endpoint for Argo CD or Image Updater.
+
+   ```bash
+   kubectl -n argocd logs deployment/argocd-image-updater-controller --since=10m
+   git fetch origin main
+   git log -3 origin/main -- deploy/eks/gitops/kustomization.yaml
+   kubectl -n argocd get application todo-gitops \
+     -o custom-columns=SYNC:.status.sync.status,HEALTH:.status.health.status,REVISION:.status.sync.revision
+   kubectl -n msa-gitops get deployments frontend backend \
+     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].image}{"\n"}{end}'
+   ```
+
+Record the Jenkins build, ECR tags, Image Updater commit, Argo CD sync revision, and both deployed images. To demonstrate rollback, temporarily remove the `ImageUpdater` custom resource, revert an automated update to a known-good release, and push the revert. Verify the synced revision before reapplying the `ImageUpdater` resource.
+
 ## Next AWS milestones
 
-Reuse Jenkins CI and configure Argo CD to sync a separate manifest path and namespace. The [monitoring guide](monitoring/README.md) shows the working Docker setup and the commands to install Prometheus and Grafana on EKS and capture evidence.
+Run the Jenkins and Argo CD paths on the live EKS cluster and capture their evidence. The [monitoring guide](monitoring/README.md) shows the working Docker setup and the commands to install Prometheus and Grafana on EKS and capture evidence.
 
 After assessment, plan cleanup using the state from this run. Clean up Kubernetes workloads that created load balancers or persistent volumes and remove any lab images you no longer need before deleting the infrastructure.
