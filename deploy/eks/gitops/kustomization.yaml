@@ -8,7 +8,7 @@ resources:
 images:
   - name: todo-frontend
     newName: 961341515727.dkr.ecr.ap-southeast-1.amazonaws.com/sd6206-msa/frontend
-    newTag: 97313c17cfda59aaf5902c5b3238aa29642ec01d
+    newTag: ef938b08bb1b71da3fcb20b7b34554f917e30bba
   - name: todo-backend
     newName: 961341515727.dkr.ecr.ap-southeast-1.amazonaws.com/sd6206-msa/backend
     newTag: replaced-by-frontend
