@@ -7,10 +7,10 @@ resources:
 # Set both repository URLs before bootstrapping. The frontend tag controls both deployments.
 images:
   - name: todo-frontend
-    newName: ecr.example.invalid/sd6206-msa/frontend
-    newTag: pending
+    newName: 961341515727.dkr.ecr.ap-southeast-1.amazonaws.com/sd6206-msa/frontend
+    newTag: 97313c17cfda59aaf5902c5b3238aa29642ec01d
   - name: todo-backend
-    newName: ecr.example.invalid/sd6206-msa/backend
+    newName: 961341515727.dkr.ecr.ap-southeast-1.amazonaws.com/sd6206-msa/backend
     newTag: replaced-by-frontend
 
 replacements:
